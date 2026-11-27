@@ -1,0 +1,2 @@
+import { authenticate, HttpError, json, options, requirePost } from "../_shared/http.ts";
+Deno.serve(async(req)=>{const pre=options(req);if(pre)return pre;try{requirePost(req);const {user,admin}=await authenticate(req);const {error}=await admin.from("profiles").update({must_change_password:false}).eq("id",user.id);if(error)throw new HttpError(500,"Status kata sandi belum berhasil diperbarui.");return json({ok:true});}catch(e){return json({error:e instanceof HttpError?e.message:"Status akun belum berhasil diperbarui."},e instanceof HttpError?e.status:500);}});

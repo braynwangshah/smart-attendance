@@ -1,0 +1,56 @@
+import { useEffect, useRef, useState, type FormEvent } from "react";
+import { Activity, Camera, Check, Clock3, MapPin, MapPinOff, UserRound } from "lucide-react";
+import { Link } from "react-router-dom";
+import { stampSelfie } from "./photo";
+import { supabase } from "./supabase";
+
+type Kind="check_in"|"check_out";
+type Point={latitude:number;longitude:number;accuracy:number};
+
+async function serverError(error:unknown){
+  if(!error||typeof error!=="object")return "";
+  const response=(error as {context?:unknown}).context;
+  if(response instanceof Response){try{const body=await response.clone().json() as {error?:unknown};if(typeof body.error==="string")return body.error;}catch{}}
+  return "";
+}
+
+export default function PublicAttendance(){
+  const video=useRef<HTMLVideoElement>(null);const stream=useRef<MediaStream|null>(null);
+  const [name,setName]=useState("");const [kind,setKind]=useState<Kind>("check_in");const [step,setStep]=useState(1);
+  const [point,setPoint]=useState<Point|null>(null);const [photo,setPhoto]=useState<Blob|null>(null);const [preview,setPreview]=useState("");
+  const [error,setError]=useState("");const [status,setStatus]=useState("");const [busy,setBusy]=useState(false);const [cameraReady,setCameraReady]=useState(false);const [recordedAt,setRecordedAt]=useState("");const [timezone,setTimezone]=useState("Asia/Makassar");
+  useEffect(()=>()=>{stream.current?.getTracks().forEach(track=>track.stop());if(preview)URL.revokeObjectURL(preview);},[preview]);
+
+  function continueToLocation(event:FormEvent){event.preventDefault();const cleaned=name.trim().replace(/\s+/g," ");if(cleaned.length<2||cleaned.length>80||cleaned.includes("@")){setError("Masukkan nama dengan benar (2–80 karakter), tanpa email.");return;}setName(cleaned);setError("");setStep(2);}
+  function getLocation(){setError("");setPoint(null);setStatus("Mengambil lokasi perangkat…");if(!navigator.geolocation){setError("Perangkat ini tidak menyediakan layanan lokasi. Gunakan perangkat atau browser yang mendukung lokasi.");return;}setBusy(true);navigator.geolocation.getCurrentPosition(position=>{setPoint({latitude:position.coords.latitude,longitude:position.coords.longitude,accuracy:position.coords.accuracy});setBusy(false);setStatus(`Lokasi siap. Perkiraan akurasi ±${Math.round(position.coords.accuracy)} m.`);setStep(3);},failure=>{setBusy(false);setStatus("");const message=failure.code===1?"Izin akses lokasi untuk situs ini belum diberikan. Aktifkan izin lokasi di pengaturan browser, lalu coba lagi.":failure.code===3?"GPS belum merespons. Pastikan layanan lokasi perangkat aktif, lalu coba lagi.":"Lokasi perangkat belum terbaca. Pastikan layanan lokasi aktif, lalu coba lagi.";setError(message);},{enableHighAccuracy:true,timeout:20000,maximumAge:0});}
+  async function openCamera(){setError("");if(!window.isSecureContext||!navigator.mediaDevices?.getUserMedia){setError("Kamera memerlukan situs HTTPS dan browser yang mendukung kamera.");return;}try{const current=await navigator.mediaDevices.getUserMedia({video:{facingMode:"user"},audio:false});stream.current=current;if(video.current){video.current.srcObject=current;await video.current.play();setCameraReady(true);}}catch{setError("Kamera belum bisa dibuka. Izinkan akses kamera pada browser, lalu coba lagi.");}}
+  async function capture(){if(!video.current||!cameraReady)return;if(!supabase){setError("Situs belum terhubung ke layanan absensi. Hubungi admin.");return;}setBusy(true);setError("");try{
+      if(!point)throw new Error("Lokasi belum tersedia. Ambil lokasi dulu.");
+      const {data:clock,error:clockError}=await supabase.functions.invoke("public-attendance",{body:{action:"photo_context",name,type:kind,latitude:point.latitude,longitude:point.longitude,accuracy:point.accuracy}});
+      if(clockError)throw new Error((await serverError(clockError))||"Alamat dan lokasi kerja belum bisa disiapkan. Coba lagi.");
+      if(typeof clock?.now!=="string"||typeof clock?.timezone!=="string"||typeof clock?.project_name!=="string"||typeof clock?.address!=="string")throw new Error("Alamat dan lokasi kerja belum bisa disiapkan. Coba lagi.");
+      const canvas=document.createElement("canvas");canvas.width=video.current.videoWidth;canvas.height=video.current.videoHeight;if(!canvas.width||!canvas.height)throw new Error("Kamera belum siap. Coba ambil foto lagi.");
+      const context=canvas.getContext("2d");if(!context)throw new Error("Foto tidak bisa diproses pada perangkat ini.");context.drawImage(video.current,0,0,canvas.width,canvas.height);
+      const raw=await new Promise<Blob>((resolve,reject)=>canvas.toBlob(blob=>blob?resolve(blob):reject(new Error("Foto gagal diambil.")),"image/jpeg",.9));
+      const stamped=await stampSelfie(raw,{timestamp:clock.now,timezone:clock.timezone,name,projectName:clock.project_name,address:clock.address,latitude:Number(clock.latitude),longitude:Number(clock.longitude)});setPhoto(stamped);setPreview(URL.createObjectURL(stamped));setRecordedAt(clock.now);setTimezone(clock.timezone);stream.current?.getTracks().forEach(track=>track.stop());stream.current=null;setCameraReady(false);setStep(4);
+    }catch(e){setError(e instanceof Error?e.message:"Foto belum bisa disiapkan. Coba lagi.");}finally{setBusy(false);}}
+  async function submit(){if(busy||!point||!photo)return;if(!supabase){setError("Situs belum terhubung ke layanan absensi. Hubungi admin.");return;}setBusy(true);setError("");try{
+      const base64=await new Promise<string>((resolve,reject)=>{const reader=new FileReader();reader.onload=()=>resolve(String(reader.result).split(",")[1]||"");reader.onerror=()=>reject(new Error("Foto belum bisa disiapkan. Coba lagi."));reader.readAsDataURL(photo);});
+      const {data,error:submitError}=await supabase.functions.invoke("public-attendance",{body:{action:"submit",name,type:kind,latitude:point.latitude,longitude:point.longitude,accuracy:point.accuracy,photo:{mime_type:"image/jpeg",base64}}});
+      if(submitError)throw new Error((await serverError(submitError))||"Kehadiran belum tersimpan. Periksa koneksi lalu coba lagi.");
+      if(!data?.ok)throw new Error(data?.error||"Kehadiran belum tersimpan. Coba lagi.");setRecordedAt(data.recorded_at||recordedAt);setStep(5);
+    }catch(e){setError(e instanceof Error?e.message:"Kehadiran belum tersimpan. Periksa koneksi lalu coba lagi.");}finally{setBusy(false);}}
+  function reset(){stream.current?.getTracks().forEach(track=>track.stop());stream.current=null;setPoint(null);setPhoto(null);setPreview("");setError("");setStatus("");setCameraReady(false);setStep(1);}
+  const clockLabel=recordedAt?new Intl.DateTimeFormat("id-ID",{timeZone:timezone,weekday:"long",day:"numeric",month:"long",year:"numeric",hour:"2-digit",minute:"2-digit",second:"2-digit",hourCycle:"h23"}).format(new Date(recordedAt)):"";
+  const kindLabel=kind==="check_in"?"Absen masuk":"Absen pulang";
+
+  return <main className="public-page"><header className="public-brand"><div className="public-brand-name"><span className="brand-mark"><Activity size={23}/></span><span>Hadir<span className="brand-dot">.</span></span></div><Link className="admin-entry" to="/masuk">Masuk admin</Link></header><section className="public-card">
+    {step<5&&<><p className="eyebrow">ABSENSI KARYAWAN</p><h1>{step===1?"Catat kehadiran":kindLabel}</h1><p className="muted">{step===1?"Isi nama, pilih jenis kehadiran, lalu ikuti panduan sederhana.":step===2?"Izinkan lokasi agar sistem memastikan kamu berada di lokasi kerja.":step===3?"Foto akan memuat nama, lokasi kerja, alamat, koordinat GPS, dan waktu server.":"Periksa foto sebelum mengirim. Tunggu konfirmasi penyimpanan."}</p><div className="wizard-steps">{["Nama","Lokasi","Foto","Kirim"].map((label,index)=><span key={label} className={step===index+1?"current":step>index+1?"done":""}><i>{step>index+1?<Check size={13}/>:index+1}</i>{label}</span>)}</div></>}
+    {error&&step!==2&&<div className="notice error" role="alert">{error}</div>}
+    {step===1&&<form className="stack" onSubmit={continueToLocation}><label>Nama lengkap<input autoComplete="name" value={name} onChange={event=>setName(event.target.value)} maxLength={80} placeholder="Contoh: Budi Santoso" required/></label><div className="kind-picker" role="group" aria-label="Jenis kehadiran"><button type="button" className={`kind-choice ${kind==="check_in"?"selected":""}`} onClick={()=>setKind("check_in")}><UserRound size={19}/><span>Absen masuk</span></button><button type="button" className={`kind-choice ${kind==="check_out"?"selected":""}`} onClick={()=>setKind("check_out")}><Clock3 size={19}/><span>Absen pulang</span></button></div><button className="button primary full" type="submit">Lanjutkan</button></form>}
+    {step===2&&<section className="public-step"><div className="flow-icon"><MapPin/></div><h2>Pastikan lokasi aktif</h2><p>Lokasi hanya dipakai untuk memeriksa radius tempat kerja.</p>{error&&<div className="location-alert" role="alert"><span className="location-alert-icon"><MapPinOff size={21}/></span><div><strong>Lokasi perlu diaktifkan</strong><p>{error}</p></div></div>}{status&&<p className="small muted" role="status">{status}</p>}<button className="button primary full" disabled={busy} onClick={getLocation}>{busy?"Mencari lokasi…":error?"Coba lokasi lagi":"Izinkan dan lanjutkan"}</button><button className="text-button" onClick={()=>{setError("");setStep(1);}}>Kembali</button></section>}
+    {step===3&&<section className="public-step"><div className="flow-icon"><Camera/></div><h2>Ambil foto lokasi</h2><p>Hadapkan kamera ke wajah. Nama, alamat lokasi kerja, koordinat GPS, dan waktu server akan tercetak di foto.</p><video ref={video} autoPlay muted playsInline className="camera-preview"/><div className="camera-actions">{!cameraReady?<button className="button primary full" onClick={()=>void openCamera()}>Buka kamera</button>:<button className="button primary full" disabled={busy} onClick={()=>void capture()}>{busy?"Menyiapkan foto…":"Ambil foto sekarang"}</button>}<button className="text-button" onClick={()=>{stream.current?.getTracks().forEach(track=>track.stop());stream.current=null;setCameraReady(false);setStep(2);}}>Kembali</button></div></section>}
+    {step===4&&<section className="public-step"><div className="flow-icon"><Check/></div><h2>Foto siap dikirim</h2><p>{name} · {kindLabel}</p>{preview&&<img className="selfie-preview" src={preview} alt="Foto kehadiran dengan nama, lokasi, alamat, koordinat, dan cap waktu"/>}<p className="small muted">Foto sudah diperkecil dan memuat lokasi serta cap waktu dari server.</p><button className="button primary full" disabled={busy} onClick={()=>void submit()}>{busy?"Sedang mengirim…":"Kirim kehadiran"}</button><button className="text-button" disabled={busy} onClick={()=>{setPhoto(null);setPreview("");setCameraReady(false);setStep(3);}}>Ambil ulang foto</button></section>}
+    {step===5&&<section className="public-step success-card"><div className="flow-icon success-icon"><Check/></div><h2>Kehadiran tersimpan</h2><p>Server sudah mengonfirmasi kehadiran {name}.</p><p className="receipt-time">{clockLabel}</p><button className="button primary full" onClick={reset}>Selesai</button></section>}
+  </section><footer className="public-footer"><span>Gunakan situs ini untuk absen masuk atau pulang di lokasi kerja.</span></footer></main>;
+}
