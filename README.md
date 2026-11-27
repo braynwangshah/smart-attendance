@@ -29,8 +29,10 @@ Absen pulang hanya tersimpan setelah jam pulang pada shift yang paling dekat den
 ## Supabase
 
 - Terapkan migration `supabase/migrations/20261124135647_public_name_attendance.sql` pada project.
+- Terapkan migration terbaru di `supabase/migrations` untuk membuat kategori pekerja Tukang dan Buruh.
 - Deploy function `public-attendance` untuk menerima absensi tanpa akun pegawai.
-- Deploy `export-attendance` agar CSV menampilkan nama yang dimasukkan pegawai dan waktu lokal sesuai zona lokasi.
+- Deploy `export-attendance` agar CSV menampilkan nama, kategori pekerja, dan waktu lokal sesuai zona lokasi.
+- Kelola pilihan jenis pekerja melalui **Pengaturan → Kategori pekerja**. Kategori yang aktif tampil di formulir absensi.
 - Menu pengaturan hanya menampilkan lokasi, shift, hari libur, dan perusahaan. Menu daftar karyawan, departemen, dan penugasan tidak dipakai untuk alur absensi terbuka.
 - `supabase/seed.sql` hanya berisi contoh lokasi dan shift. Tidak ada nama/email pegawai, akun, atau kredensial contoh. Ubah koordinat, radius, jam shift, dan zona waktu sebelum digunakan.
 

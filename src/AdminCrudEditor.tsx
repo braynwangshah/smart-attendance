@@ -5,18 +5,20 @@ import { supabase } from "./supabase";
 import MapPicker from "./MapPicker";
 
 type Row=Record<string,any>;
-type Resource="lokasi"|"shift"|"hari-libur"|"perusahaan";
+type Resource="lokasi"|"shift"|"hari-libur"|"perusahaan"|"kategori-pekerja";
 const resources:Record<Resource,{table:string;title:string;back:string}>={
   lokasi:{table:"projects",title:"Lokasi",back:"/pengaturan?tab=projects"},
   shift:{table:"shifts",title:"Shift",back:"/pengaturan?tab=shifts"},
   "hari-libur":{table:"holidays",title:"Hari libur",back:"/pengaturan?tab=holidays"},
   perusahaan:{table:"company_settings",title:"Pengaturan perusahaan",back:"/pengaturan?tab=company"},
+  "kategori-pekerja":{table:"worker_categories",title:"Kategori pekerja",back:"/pengaturan?tab=worker-categories"},
 };
 const defaults:Record<Resource,Row>={
   lokasi:{project_code:"",project_name:"",address:"",latitude:-5.1477,longitude:119.4327,radius_meters:150,timezone:"Asia/Makassar",status:"active"},
   shift:{shift_name:"",check_in_time:"08:00",check_out_time:"17:00",late_tolerance_minutes:10,is_active:true},
   "hari-libur":{holiday_date:new Intl.DateTimeFormat("en-CA",{timeZone:"Asia/Makassar",year:"numeric",month:"2-digit",day:"2-digit"}).format(new Date()),name:""},
   perusahaan:{company_name:"Perusahaan",timezone:"Asia/Makassar",late_tolerance_minutes:10},
+  "kategori-pekerja":{name:"",description:"",is_active:true},
 };
 
 export default function AdminCrudEditor(){
@@ -32,6 +34,7 @@ export default function AdminCrudEditor(){
       case "shift":values={shift_name:value("shift_name").trim(),check_in_time:value("check_in_time"),check_out_time:value("check_out_time"),late_tolerance_minutes:Number(value("late_tolerance_minutes")),is_active:Boolean(row.is_active)};break;
       case "hari-libur":values={holiday_date:value("holiday_date"),name:value("name").trim()};break;
       case "perusahaan":values={company_name:value("company_name").trim(),timezone:value("timezone"),late_tolerance_minutes:Number(value("late_tolerance_minutes"))};break;
+      case "kategori-pekerja":values={name:value("name").trim(),description:value("description").trim()||null,is_active:Boolean(row.is_active)};break;
       default:setSaving(false);return;
     }
     const result=id==="baru"?await supabase.from(config.table).insert(values):await supabase.from(config.table).update(values).eq("id",id);setSaving(false);if(result.error){setError("Perubahan belum tersimpan. Periksa isian dan coba lagi.");return;}setNotice("Perubahan berhasil disimpan.");window.setTimeout(back,450);
@@ -48,6 +51,7 @@ export default function AdminCrudEditor(){
       {resource==="shift"&&<>{field("shift_name","Nama shift")}{field("check_in_time","Jam masuk","time")}{field("check_out_time","Jam pulang","time")}{field("late_tolerance_minutes","Toleransi terlambat (menit)","number",true,{min:0})}<label className="checkbox-label"><input type="checkbox" checked={Boolean(row.is_active)} onChange={event=>set("is_active",event.target.checked)}/>Shift aktif</label></>}
       {resource==="hari-libur"&&<>{field("name","Nama hari libur")}{field("holiday_date","Tanggal","date")}</>}
       {resource==="perusahaan"&&<>{field("company_name","Nama perusahaan")}<label>Zona waktu<select value={value("timezone","Asia/Makassar")} onChange={event=>set("timezone",event.target.value)}><option>Asia/Makassar</option><option>Asia/Jakarta</option><option>Asia/Jayapura</option></select></label>{field("late_tolerance_minutes","Toleransi terlambat (menit)","number",true,{min:0})}</>}
+      {resource==="kategori-pekerja"&&<>{field("name","Nama jenis pekerja")}<label className="wide-label">Keterangan<textarea rows={4} value={value("description")} onChange={event=>set("description",event.target.value)} placeholder="Keterangan singkat (opsional)"/></label><label className="checkbox-label"><input type="checkbox" checked={Boolean(row.is_active)} onChange={event=>set("is_active",event.target.checked)}/>Kategori aktif dan tersedia saat absen</label></>}
       <div className="form-actions"><button type="button" className="button secondary" onClick={back}>Batal</button><button className="button primary" disabled={saving}>{saving?"Menyimpan…":<><Save size={17}/> Simpan perubahan</>}</button></div>
     </form>
     {resource==="lokasi"&&mapOpen&&<MapPicker latitude={Number(value("latitude"))} longitude={Number(value("longitude"))} onSelect={(latitude,longitude,place)=>setRow(current=>({...current,latitude:latitude.toFixed(6),longitude:longitude.toFixed(6),...(place?{project_name:place.name,address:place.address}:{})}))} onClose={()=>setMapOpen(false)}/>}

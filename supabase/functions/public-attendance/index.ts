@@ -39,6 +39,11 @@ Deno.serve(async(req)=>{
       return json({now:new Date().toISOString(),timezone:String(contextProject.timezone||defaultTimezone),project_name:contextProject.project_name,address:contextProject.address,latitude,longitude});
     }
     if(body.action!=="submit")throw new HttpError(400,"Permintaan absensi tidak dikenal.");
+    const workerCategoryId=String(body.worker_category_id||"");
+    if(!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(workerCategoryId))throw new HttpError(400,"Pilih jenis pekerja sebelum mengirim absensi.");
+    const {data:workerCategory,error:categoryError}=await admin.from("worker_categories").select("id,name,is_active").eq("id",workerCategoryId).maybeSingle();
+    if(categoryError)throw new HttpError(500,"Jenis pekerja belum bisa diperiksa. Coba lagi.");
+    if(!workerCategory?.is_active)throw new HttpError(400,"Jenis pekerja ini sudah tidak aktif. Pilih kategori yang tersedia.");
     const photo=parsePhoto(body.photo);
     let project:Record<string,any>|null=null;let shift:Record<string,any>|null=null;let attendance:Record<string,any>|null=null;
     let workDate="",localTime="",timezone=defaultTimezone;
@@ -46,9 +51,10 @@ Deno.serve(async(req)=>{
     if(type==="check_out"){
       const today=localParts(new Date(),defaultTimezone).workDate;
       const previous=new Date(`${today}T12:00:00Z`);previous.setUTCDate(previous.getUTCDate()-1);const previousDate=previous.toISOString().slice(0,10);
-      const {data:open,error}=await admin.from("attendance").select("id,project_id,shift_id,work_date,check_in_at,check_out_at,status").eq("employee_name_normalized",nameNormalized).is("employee_id",null).is("check_out_at",null).gte("work_date",previousDate).lte("work_date",today).order("work_date",{ascending:false}).limit(1).maybeSingle();
+      const {data:open,error}=await admin.from("attendance").select("id,project_id,shift_id,work_date,check_in_at,check_out_at,status,worker_category_id,worker_category_name").eq("employee_name_normalized",nameNormalized).is("employee_id",null).is("check_out_at",null).gte("work_date",previousDate).lte("work_date",today).order("work_date",{ascending:false}).limit(1).maybeSingle();
       if(error)throw new HttpError(500,"Data absen masuk belum bisa diperiksa. Coba lagi.");
       if(!open)throw new HttpError(400,"Absen masuk untuk nama ini belum tercatat. Pilih Absen Masuk terlebih dahulu.");attendance=open;
+      if(open.worker_category_id&&open.worker_category_id!==workerCategory.id||!open.worker_category_id&&open.worker_category_name&&normalizeName(open.worker_category_name)!==normalizeName(workerCategory.name))throw new HttpError(400,"Pilih jenis pekerja yang sama seperti saat absen masuk.");
       const [{data:p,error:projectError},{data:s,error:shiftError}]=await Promise.all([
         admin.from("projects").select("id,project_name,latitude,longitude,radius_meters,timezone,status").eq("id",open.project_id).maybeSingle(),
         admin.from("shifts").select("id,check_in_time,check_out_time,late_tolerance_minutes,is_active").eq("id",open.shift_id).maybeSingle(),
@@ -76,14 +82,15 @@ Deno.serve(async(req)=>{
     const now=new Date();const timestamp=now.toISOString();let attendanceId="";let status="present";
     if(type==="check_in"){
       status=isLate(localTime,String(shift.check_in_time),Number(shift.late_tolerance_minutes)||0)?"late":"present";
-      const {data:inserted,error}=await admin.from("attendance").insert({employee_id:null,employee_name:name,employee_name_normalized:nameNormalized,project_id:project.id,shift_id:shift.id,work_date:workDate,check_in_at:timestamp,check_in_photo_path:uploadedPath,status}).select("id").single();
+      const {data:inserted,error}=await admin.from("attendance").insert({employee_id:null,employee_name:name,employee_name_normalized:nameNormalized,worker_category_id:workerCategory.id,worker_category_name:workerCategory.name,project_id:project.id,shift_id:shift.id,work_date:workDate,check_in_at:timestamp,check_in_photo_path:uploadedPath,status}).select("id").single();
       if(error||!inserted)throw new HttpError(error?.code==="23505"?409:500,error?.code==="23505"?"Absen masuk dengan nama ini sudah tercatat hari ini.":"Absen masuk belum tersimpan. Coba lagi.");attendanceId=inserted.id;
     }else{
       attendanceId=String(attendance!.id);status=String(attendance!.status||"present");
-      const {data:updated,error}=await admin.from("attendance").update({check_out_at:timestamp,check_out_photo_path:uploadedPath}).eq("id",attendanceId).is("check_out_at",null).select("id").maybeSingle();
+      const {data:updated,error}=await admin.from("attendance").update({check_out_at:timestamp,check_out_photo_path:uploadedPath,worker_category_id:attendance!.worker_category_id||workerCategory.id,worker_category_name:attendance!.worker_category_name||workerCategory.name}).eq("id",attendanceId).is("check_out_at",null).select("id").maybeSingle();
       if(error||!updated)throw new HttpError(409,"Absen pulang sudah tercatat. Muat ulang halaman untuk melihat status terbaru.");
     }
-    const {error:eventError}=await admin.from("attendance_events").insert({attendance_id:attendanceId,employee_id:null,employee_name:name,event_type:type,occurred_at:timestamp,latitude,longitude,photo_path:uploadedPath,device_info:String(req.headers.get("user-agent")||"").slice(0,500)});
+    const categorySnapshot=type==="check_out"?String(attendance!.worker_category_name||workerCategory.name):workerCategory.name;
+    const {error:eventError}=await admin.from("attendance_events").insert({attendance_id:attendanceId,employee_id:null,employee_name:name,worker_category_name:categorySnapshot,event_type:type,occurred_at:timestamp,latitude,longitude,photo_path:uploadedPath,device_info:String(req.headers.get("user-agent")||"").slice(0,500)});
     if(eventError){if(type==="check_in")await admin.from("attendance").delete().eq("id",attendanceId);else await admin.from("attendance").update({check_out_at:null,check_out_photo_path:null}).eq("id",attendanceId).eq("check_out_at",timestamp);throw new HttpError(500,"Kehadiran belum tersimpan lengkap. Silakan kirim ulang.");}
     uploadedPath=null;return json({ok:true,type,work_date:workDate,recorded_at:timestamp,status});
   }catch(e){if(uploadedPath&&storage)try{await storage.remove([uploadedPath]);}catch{}return json({error:e instanceof HttpError?e.message:"Kehadiran belum tersimpan. Periksa koneksi lalu coba lagi."},e instanceof HttpError?e.status:500);}
